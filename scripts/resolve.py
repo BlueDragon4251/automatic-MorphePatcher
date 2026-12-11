@@ -42,7 +42,7 @@ def get_text(url: str) -> str:
 
 
 def version_key(v: str):
-    return tuple(int(x) for x in v.split("."))
+    return tuple(int(x) for x in v.split("-", 1)[0].split("."))
 
 
 def latest_patch_release(repo: str):
@@ -88,10 +88,10 @@ def parse_youtube_supported_versions(readme: str):
     s = block.find(support_marker)
     if s < 0:
         raise RuntimeError("Supported versions table not found in Morphe README")
-    support_block = block[s:s + 2500]
+    support_block = next((line for line in block[s:].splitlines() if line.strip().startswith("|")), "")
 
     found = []
-    for m in re.finditer(r"(🧪\s*)?(\d+\.\d+\.\d+)", support_block):
+    for m in re.finditer(r"(🧪\s*)?(\d+\.\d+\.\d+(?:-[A-Z]+)?)(?![\w.-])", support_block):
         version = m.group(2)
         found.append({
             "version": version,

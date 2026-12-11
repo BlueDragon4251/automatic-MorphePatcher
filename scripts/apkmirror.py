@@ -19,7 +19,7 @@ USER_AGENT = "automatic-MorphePatcher/1.0"
 
 
 def version_key(v: str):
-    return tuple(int(x) for x in v.split("."))
+    return tuple(int(x) for x in v.split("-", 1)[0].split("."))
 
 
 def clean_text(soup_or_tag) -> str:
@@ -28,7 +28,7 @@ def clean_text(soup_or_tag) -> str:
 
 def release_url(version: str, prerelease: str | None = None) -> str:
     suffix = f"-{prerelease}" if prerelease else ""
-    return f"{BASE}/apk/{RELEASE_SLUG}-{version.replace('.', '-')}{suffix}-release/"
+    return f"{BASE}/apk/{RELEASE_SLUG}-{version.lower().replace('.', '-')}{suffix}-release/"
 
 
 def get_session():
@@ -66,12 +66,15 @@ def listing_versions(listing_html: str):
     text = html.unescape(clean_text(soup))
     entries = {}
     pattern = re.compile(
-        r"YouTube\s+(\d+\.\d+\.\d+)(?!-SECONDARY)(?:[-\s]+(beta|alpha))?",
+        r"YouTube\s+(\d+\.\d+\.\d+)(?:[-\s]+(beta|alpha|secondary|extended))?(?![\w.-])",
         re.I,
     )
     for m in pattern.finditer(text):
         version = m.group(1)
-        channel = (m.group(2) or "stable").lower()
+        variant = (m.group(2) or "").lower()
+        channel = variant if variant in ("beta", "alpha") else "stable"
+        if variant in ("secondary", "extended"):
+            version += "-" + variant.upper()
         previous = entries.get(version)
         if previous is None or channel in ("beta", "alpha"):
             entries[version] = channel
@@ -83,7 +86,7 @@ def classify(session, version: str):
     # new Morphe-supported target before a stable Original APK exists.
     # Retry a prerelease slug only on a genuine 404, not network errors.
     rel_html = None
-    for prerelease in (None, "beta", "alpha"):
+    for prerelease in ((None,) if "-" in version else (None, "beta", "alpha")):
         rel_url = release_url(version, prerelease)
         try:
             rel_html = get_html(session, rel_url, BASE + "/")
@@ -92,7 +95,7 @@ def classify(session, version: str):
             if str(exc) != f"HTTP 404 for {rel_url}":
                 raise
     if rel_html is None:
-        raise RuntimeError(f"No APKMirror stable/beta/alpha release found for YouTube {version}")
+        raise RuntimeError(f"No matching APKMirror release found for YouTube {version}")
     channel = target_channel(rel_html, version)
 
     listing_html = get_html(session, APP_PAGE, BASE + "/")
@@ -104,9 +107,9 @@ def classify(session, version: str):
     latest_prerelease = prerelease[0] if prerelease else None
 
     if channel in ("beta", "alpha"):
-        display_label = "latest pre-release (Original)" if version == latest_prerelease else "pre-release (Original)"
+        display_label = "latest pre-release (Original)" if latest_prerelease is not None and version_key(version) == version_key(latest_prerelease) else "pre-release (Original)"
     else:
-        display_label = "latest release (Original)" if version == latest_stable else "release (Original)"
+        display_label = "latest release (Original)" if latest_stable is not None and version_key(version) == version_key(latest_stable) else "release (Original)"
 
     return {
         "source": "APKMirror",
