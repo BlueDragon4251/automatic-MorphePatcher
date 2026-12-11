@@ -1,10 +1,10 @@
 {
-  "youtube_version": "21.49.124",
-  "patch_version": "2.6.0-dev.2",
+  "youtube_version": "21.49.127-SECONDARY",
+  "patch_version": "2.6.0-dev.9",
   "original_channel": "stable",
   "original_label": "latest release (Original)",
-  "published_at": "2026-12-06T13:44:00.269837+00:00",
-  "release_tag": "youtube-21.49.124-morphe-2.6.0-dev.2",
-  "selected_patch_count": 139,
-  "applied_patch_count": 139
+  "published_at": "2026-12-11T00:42:48.349566+00:00",
+  "release_tag": "youtube-21.49.127-SECONDARY-morphe-2.6.0-dev.9",
+  "selected_patch_count": 144,
+  "applied_patch_count": 144
 }
