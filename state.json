@@ -1,10 +1,10 @@
 {
   "youtube_version": "21.49.128",
-  "patch_version": "2.6.0-dev.13",
+  "patch_version": "2.6.0",
   "original_channel": "stable",
   "original_label": "release (Original)",
-  "published_at": "2026-12-13T16:14:15.797008+00:00",
-  "release_tag": "youtube-21.49.128-morphe-2.6.0-dev.13",
+  "published_at": "2026-12-15T03:51:19.432648+00:00",
+  "release_tag": "youtube-21.49.128-morphe-2.6.0",
   "selected_patch_count": 146,
   "applied_patch_count": 146
 }
