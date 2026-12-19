@@ -1,0 +1,454 @@
+name: Automatic Morphe YouTube Music Patcher
+
+# Re-evaluate immediately when a new stable Morphe release requires a rebuild.
+on:
+  schedule:
+    - cron: "53 * * * *"
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/patch-youtube-music.yml"
+      - "scripts/discord_notify_music.py"
+      - "scripts/resolve_music.py"
+      - "scripts/resolve.py"
+      - "scripts/enable_full_patch.py"
+      - "scripts/plan_music.py"
+      - "scripts/apkmirror_music.py"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Build/notify even if the tracked state is unchanged"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: automatic-morphe-youtube-music
+  cancel-in-progress: false
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force || 'false' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install resolver dependencies
+        run: pip install -r requirements.txt
+
+      - name: Resolve stable/dev Morphe patches and YouTube Music target
+        id: resolve
+        run: python scripts/resolve_music.py
+
+      - name: Determine Original YouTube Music release channel
+        id: original
+        run: |
+          python scripts/apkmirror_music.py \
+            --version "${{ steps.resolve.outputs.youtube_music_version }}" \
+            --metadata build/original.json \
+            --status-only
+
+      - name: Plan this run
+        id: plan
+        run: python scripts/plan_music.py
+
+      - name: Sync existing GitHub Release channel metadata
+        id: sync_release
+        if: steps.plan.outputs.changed != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ORIGINAL_LABEL: ${{ steps.original.outputs.original_label }}
+          MORPHE_TARGET_CHANNEL: ${{ steps.resolve.outputs.morphe_target_channel }}
+          RESOLVED_RELEASE_TAG: ${{ steps.resolve.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/release-metadata
+          UPDATED=false
+          RELEASE_TAG="$RESOLVED_RELEASE_TAG"
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            RELEASE_TAG="$(jq -r '.release_tag // empty' state-youtube-music.json 2>/dev/null || true)"
+          fi
+          if [ -z "$RELEASE_TAG" ] || ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "No existing tracked GitHub Release available for metadata reconciliation."
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+            echo "release_tag=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # A rerun of an older workflow must not rewrite metadata after a newer APK was published.
+          git fetch origin main
+          CURRENT_RELEASE_TAG="$(git show origin/main:state-youtube-music.json | jq -r '.release_tag // empty')"
+          if [ "$CURRENT_RELEASE_TAG" != "$RELEASE_TAG" ]; then
+            echo "Tracked release advanced to $CURRENT_RELEASE_TAG; skipping obsolete metadata reconciliation for $RELEASE_TAG."
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+            echo "release_tag=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          gh release view "$RELEASE_TAG" --json body --jq .body > build/release-metadata/current-release-notes.md
+          cp build/release-metadata/current-release-notes.md build/release-metadata/synced-release-notes.md
+          python - <<'PY'
+          import os, re
+          from pathlib import Path
+          path = Path("build/release-metadata/synced-release-notes.md")
+          text = path.read_text(encoding="utf-8")
+          original_label = os.environ["ORIGINAL_LABEL"]
+          text, original_count = re.subn(r"(?:latest )?(?:pre-)?release \(Original\)", original_label, text)
+          if original_count == 0:
+              raise SystemExit("Could not find Original release-channel label in existing release notes")
+          patch_match = re.search(r"(\*\*Patches Version:\*\*\s*([^\s(]+)\s*)\((latest dev|latest release)\)", text, flags=re.IGNORECASE)
+          if not patch_match:
+              raise SystemExit("Could not find Morphe patch release-channel label in existing release notes")
+          published_patch_version = patch_match.group(2)
+          patch_label = "latest dev" if "-" in published_patch_version else "latest release"
+          text = text[:patch_match.start()] + patch_match.group(1) + f"({patch_label})" + text[patch_match.end():]
+          channel = os.environ['MORPHE_TARGET_CHANNEL']
+          text = re.sub(r'latest release \(Morphe\)(?:, (?:stable|experimental) target)?', f'latest release (Morphe), {channel} target', text)
+          path.write_text(text, encoding="utf-8")
+          PY
+          if ! cmp -s build/release-metadata/current-release-notes.md build/release-metadata/synced-release-notes.md; then
+            gh release edit "$RELEASE_TAG" --notes-file build/release-metadata/synced-release-notes.md
+            echo "Updated existing GitHub Release description in place."
+            UPDATED=true
+          fi
+          rm -rf build/release-metadata/current
+          mkdir -p build/release-metadata/current
+          gh release download "$RELEASE_TAG" --pattern build-info.json --dir build/release-metadata/current --clobber
+          jq --arg morphe_channel "${{ steps.resolve.outputs.morphe_target_channel }}" --slurpfile original build/original.json '.morpheTargetChannel = $morphe_channel | .originalChannel = $original[0].channel | .originalLabel = $original[0].display_label | .originalLatestStableSeen = $original[0].latest_stable_seen | .originalLatestPrereleaseSeen = $original[0].latest_prerelease_seen' build/release-metadata/current/build-info.json > build/release-metadata/synced-build-info.json
+          if ! jq -e --slurpfile expected build/release-metadata/synced-build-info.json '. == $expected[0]' build/release-metadata/current/build-info.json >/dev/null; then
+            cp build/release-metadata/synced-build-info.json build-info.json
+            gh release upload "$RELEASE_TAG" build-info.json --clobber
+            rm -f build-info.json
+            echo "Updated existing build-info.json channel metadata in place."
+            UPDATED=true
+          fi
+          echo "updated=$UPDATED" >> "$GITHUB_OUTPUT"
+          # Reapply only the channel fields to the newest published state; rebasing a
+          # stale state-youtube-music.json from an older run can conflict with a newer APK publish.
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3; do
+            git fetch origin main
+            CURRENT_RELEASE_TAG="$(git show origin/main:state-youtube-music.json | jq -r '.release_tag // empty')"
+            if [ "$CURRENT_RELEASE_TAG" != "$RELEASE_TAG" ]; then
+              echo "Newer release $CURRENT_RELEASE_TAG published during metadata sync; skipping obsolete state update."
+              break
+            fi
+            git reset --hard origin/main
+            python - <<'PY'
+          import json
+          from pathlib import Path
+          state_path = Path("state-youtube-music.json")
+          state = json.loads(state_path.read_text(encoding="utf-8"))
+          original = json.loads(Path("build/original.json").read_text(encoding="utf-8"))
+          if (state.get("original_channel"), state.get("original_label")) != (original["channel"], original["display_label"]):
+              state["original_channel"] = original["channel"]
+              state["original_label"] = original["display_label"]
+              state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+          PY
+            if git diff --quiet -- state-youtube-music.json; then
+              echo "Original channel metadata already current."
+              break
+            fi
+            git add state-youtube-music.json
+            git commit -m "chore: sync Original YouTube Music channel metadata"
+            if git push origin HEAD:main; then break; fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "Unable to sync channel metadata after 3 concurrent-write retries."
+              exit 1
+            fi
+          done
+
+      - name: Reconcile existing Discord message metadata
+        if: steps.plan.outputs.changed != 'true' && steps.sync_release.outputs.release_tag != ''
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DISCORD_CHANNEL_ID: ${{ secrets.DISCORD_CHANNEL_ID }}
+        run: |
+          set -euo pipefail
+          SHA="$(jq -r '.sha256' build/release-metadata/synced-build-info.json)"
+          PATCH_VERSION="$(jq -r '.patchesVersion' build/release-metadata/synced-build-info.json)"
+          YOUTUBE_MUSIC_VERSION="$(jq -r '.youtubeMusicVersion' build/release-metadata/synced-build-info.json)"
+          ASSET="$(jq -r '.asset' build/release-metadata/synced-build-info.json)"
+          RELEASE_TAG="${{ steps.sync_release.outputs.release_tag }}"
+          URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${ASSET}"
+          python scripts/discord_notify_music.py --token "$DISCORD_BOT_TOKEN" --channel "$DISCORD_CHANNEL_ID" --youtube-music-version "$YOUTUBE_MUSIC_VERSION" --patch-version "$PATCH_VERSION" --original-label "${{ steps.original.outputs.original_label }}" --download-url "$URL" --sha256 "$SHA" --edit-only
+
+      - name: Nothing changed
+        if: steps.plan.outputs.changed != 'true'
+        run: echo "No Morphe patch, supported YouTube Music version, or Original release-channel change detected."
+
+      - name: Validate required secrets
+        if: steps.plan.outputs.changed == 'true'
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DISCORD_CHANNEL_ID: ${{ secrets.DISCORD_CHANNEL_ID }}
+          MORPHE_KEYSTORE_B64: ${{ secrets.MORPHE_KEYSTORE_B64 }}
+          MORPHE_KEYSTORE_PASSWORD: ${{ secrets.MORPHE_KEYSTORE_PASSWORD }}
+          MORPHE_KEY_ALIAS: ${{ secrets.MORPHE_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          test -n "$DISCORD_BOT_TOKEN" || { echo "Missing secret: DISCORD_BOT_TOKEN"; exit 1; }
+          test -n "$DISCORD_CHANNEL_ID" || { echo "Missing secret: DISCORD_CHANNEL_ID"; exit 1; }
+          if [ "${{ steps.plan.outputs.needs_build }}" = "true" ]; then
+            test -n "$MORPHE_KEYSTORE_B64" || { echo "Missing secret: MORPHE_KEYSTORE_B64"; exit 1; }
+            test -n "$MORPHE_KEYSTORE_PASSWORD" || { echo "Missing secret: MORPHE_KEYSTORE_PASSWORD"; exit 1; }
+            test -n "$MORPHE_KEY_ALIAS" || { echo "Missing secret: MORPHE_KEY_ALIAS"; exit 1; }
+          fi
+
+      - name: Set up Java 21
+        if: steps.plan.outputs.needs_build == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Prepare Android SDK
+        if: steps.plan.outputs.needs_build == 'true'
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          test -n "$SDK_ROOT" || { echo "Android SDK is not available on this runner"; exit 1; }
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager 2>/dev/null | head -1)"
+          test -x "$SDKMANAGER" || { echo "sdkmanager not found in $SDK_ROOT"; exit 1; }
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+
+      - name: Install Android build tools
+        if: steps.plan.outputs.needs_build == 'true'
+        run: |
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "build-tools;35.0.0" "platform-tools"
+          echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
+      - name: Download exact Morphe assets
+        if: steps.plan.outputs.needs_build == 'true'
+        run: |
+          mkdir -p build dist
+          curl --fail --location --retry 3 "${{ steps.resolve.outputs.mpp_url }}" --output build/patches.mpp
+          curl --fail --location --retry 3 "${{ steps.resolve.outputs.desktop_jar_url }}" --output build/morphe-desktop.jar
+
+      - name: Download exact Original YouTube Music APK
+        if: steps.plan.outputs.needs_build == 'true'
+        id: stock
+        run: python scripts/apkmirror_music.py --version "${{ steps.resolve.outputs.youtube_music_version }}" --metadata build/original.json --out build/youtube-music-original.apk
+
+      - name: Verify Original APK
+        if: steps.plan.outputs.needs_build == 'true'
+        run: |
+          set -euo pipefail
+          apksigner verify --verbose --print-certs build/youtube-music-original.apk
+          APKANALYZER="$(command -v apkanalyzer || true)"
+          if [ -z "$APKANALYZER" ]; then APKANALYZER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name apkanalyzer | head -1)"; fi
+          test -x "$APKANALYZER" || { echo "apkanalyzer not found"; exit 1; }
+          ACTUAL_PACKAGE="$($APKANALYZER manifest application-id build/youtube-music-original.apk)"
+          ACTUAL_VERSION="$($APKANALYZER manifest version-name build/youtube-music-original.apk)"
+          test "$ACTUAL_PACKAGE" = "com.google.android.apps.youtube.music" || { echo "Unexpected package: $ACTUAL_PACKAGE"; exit 1; }
+          EXPECTED_VERSION="${{ steps.resolve.outputs.youtube_music_version }}"
+          ORIGINAL_CHANNEL="$(jq -r .channel build/original.json)"
+          if [ "$ACTUAL_VERSION" != "$EXPECTED_VERSION" ]; then
+            # APKMirror's beta/alpha APKs may include their channel in Android's
+            # versionName, while Morphe tracks the numerical supported target.
+            case "$ORIGINAL_CHANNEL" in
+              beta|alpha)
+                test "$ACTUAL_VERSION" = "$EXPECTED_VERSION-${ORIGINAL_CHANNEL^^}" || {
+                  echo "Unexpected $ORIGINAL_CHANNEL version: $ACTUAL_VERSION (expected $EXPECTED_VERSION)"
+                  exit 1
+                }
+                ;;
+              *) echo "Unexpected version: $ACTUAL_VERSION"; exit 1 ;;
+            esac
+          fi
+
+      - name: Restore signing key
+        if: steps.plan.outputs.needs_build == 'true'
+        env:
+          MORPHE_KEYSTORE_B64: ${{ secrets.MORPHE_KEYSTORE_B64 }}
+        run: |
+          printf '%s' "$MORPHE_KEYSTORE_B64" | base64 --decode > build/morphe-signing.keystore
+          test -s build/morphe-signing.keystore
+
+      - name: Select every available YouTube Music patch
+        if: steps.plan.outputs.needs_build == 'true'
+        run: |
+          set -euo pipefail
+          java -jar build/morphe-desktop.jar options-create --patches build/patches.mpp --out build/full-patch-options.json --filter-package-name com.google.android.apps.youtube.music
+          python scripts/enable_full_patch.py build/full-patch-options.json
+
+      - name: Full Morphe patch
+        if: steps.plan.outputs.needs_build == 'true'
+        env:
+          MORPHE_KEYSTORE_PASSWORD: ${{ secrets.MORPHE_KEYSTORE_PASSWORD }}
+          MORPHE_KEY_ALIAS: ${{ secrets.MORPHE_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          OUT="dist/${{ steps.resolve.outputs.asset_name }}"
+          PATCH_FLAGS=()
+          ORIGINAL_CHANNEL="$(jq -r .channel build/original.json)"
+          if [ "$ORIGINAL_CHANNEL" = "beta" ] || [ "$ORIGINAL_CHANNEL" = "alpha" ]; then
+            # APKMirror can add -BETA/-ALPHA to versionName while Morphe
+            # declares support for the corresponding numerical target.
+            # The exact base version and APK signature were
+            # already verified in the preceding step.
+            PATCH_FLAGS+=(--force)
+          fi
+          java -jar build/morphe-desktop.jar patch --patches build/patches.mpp --options-file build/full-patch-options.json "${PATCH_FLAGS[@]}" --keystore build/morphe-signing.keystore --keystore-password "$MORPHE_KEYSTORE_PASSWORD" --keystore-entry-alias "$MORPHE_KEY_ALIAS" --keystore-entry-password "$MORPHE_KEYSTORE_PASSWORD" --verify-with-sdk --result-file build/patch-result.json --out "$OUT" build/youtube-music-original.apk 2>&1 | tee build/morphe-patch.log
+          EXPECTED_PATCHES="$(jq '[.[] | (.patches // {}) | length] | add' build/full-patch-options.json)"
+          APPLIED_PATCHES="$(grep -c 'INFO: Applied:' build/morphe-patch.log || true)"
+          if [ "$APPLIED_PATCHES" -ne "$EXPECTED_PATCHES" ]; then
+            echo "Incomplete Morphe patch application: applied $APPLIED_PATCHES of $EXPECTED_PATCHES selected patches"
+            exit 1
+          fi
+          printf '%s\n' "$EXPECTED_PATCHES" > build/selected-patch-count.txt
+          printf '%s\n' "$APPLIED_PATCHES" > build/applied-patch-count.txt
+          test -s "$OUT"
+          apksigner verify --verbose --print-certs "$OUT"
+          sha256sum "$OUT" | tee build/patched.sha256
+
+      - name: Create build manifest and release notes
+        if: steps.plan.outputs.needs_build == 'true'
+        run: |
+          set -euo pipefail
+          APK="dist/${{ steps.resolve.outputs.asset_name }}"
+          SHA="$(sha256sum "$APK" | awk '{print $1}')"
+          PATCH_VERSION="${{ steps.resolve.outputs.patch_version }}"
+          if [[ "$PATCH_VERSION" == *-* ]]; then PATCH_LABEL="latest dev"; else PATCH_LABEL="latest release"; fi
+          jq -n --slurpfile resolved build/resolved.json --slurpfile original build/original.json --arg sha256 "$SHA" --arg asset "${{ steps.resolve.outputs.asset_name }}" --argjson patch_count "$(cat build/applied-patch-count.txt)" '{selectedPatchCount: $patch_count, appliedPatchCount: $patch_count, youtubeMusicVersion: $resolved[0].youtube_music_version, patchesVersion: $resolved[0].patch_version, morpheTargetChannel: $resolved[0].morphe_target_channel, originalChannel: $original[0].channel, originalLabel: $original[0].display_label, originalLatestStableSeen: $original[0].latest_stable_seen, originalLatestPrereleaseSeen: $original[0].latest_prerelease_seen, asset: $asset, sha256: $sha256}' > build/build-info.json
+          cat > build/release-notes.md <<EOF
+          **YouTube Music Version:** ${{ steps.resolve.outputs.youtube_music_version }} (latest release (Morphe), ${{ steps.resolve.outputs.morphe_target_channel }} target & ${{ steps.original.outputs.original_label }})
+
+          **Patches Version:** $PATCH_VERSION ($PATCH_LABEL)
+
+          **ACHTUNG!** : Bitte überprüfe, dass deine originale YouTube Music app auf dem neuesten Stand ist, sonst könnte es zu abstürzen bzw Wiedergabe Fehler kommen.
+
+          SHA-256: \`$SHA\`
+          EOF
+
+      - name: Publish or repair GitHub Release
+        if: steps.plan.outputs.needs_build == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.resolve.outputs.release_tag }}"
+          APK="dist/${{ steps.resolve.outputs.asset_name }}"
+          RELEASE_FLAGS=(--latest=false)
+          if [ "${{ steps.resolve.outputs.patch_prerelease }}" = "true" ]; then RELEASE_FLAGS+=(--prerelease); fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" build/build-info.json --clobber
+            gh release edit "$TAG" "${RELEASE_FLAGS[@]}" --title "YouTube Music ${{ steps.resolve.outputs.youtube_music_version }} • Morphe ${{ steps.resolve.outputs.patch_version }}" --notes-file build/release-notes.md
+          else
+            gh release create "$TAG" "$APK" build/build-info.json "${RELEASE_FLAGS[@]}" --target "$(git rev-parse HEAD)" --title "YouTube Music ${{ steps.resolve.outputs.youtube_music_version }} • Morphe ${{ steps.resolve.outputs.patch_version }}" --notes-file build/release-notes.md
+          fi
+
+      - name: Get published APK SHA-256
+        if: steps.plan.outputs.changed == 'true'
+        id: published
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.resolve.outputs.release_tag }}"
+          ASSET="${{ steps.resolve.outputs.asset_name }}"
+          URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${ASSET}"
+          echo "download_url=$URL" >> "$GITHUB_OUTPUT"
+          # Validate actually published assets and attestations, including interrupted runs.
+          mkdir -p build/published
+          gh release download "$TAG" --pattern build-info.json --dir build/published --clobber
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > build/published/release.json
+          DIGEST="$(jq -er --arg asset "$ASSET" '.assets[] | select(.name == $asset and .state == "uploaded" and .size > 0) | .digest // ""' build/published/release.json)"
+          if [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            SHA="${DIGEST#sha256:}"
+          else
+            gh release download "$TAG" --pattern "$ASSET" --dir build/published --clobber
+            SHA="$(sha256sum "build/published/$ASSET" | awk '{print $1}')"
+          fi
+          if [ -f "dist/$ASSET" ]; then
+            test "$(sha256sum "dist/$ASSET" | awk '{print $1}')" = "$SHA"
+          fi
+          jq -e --arg version "${{ steps.resolve.outputs.youtube_music_version }}" --arg patch "${{ steps.resolve.outputs.patch_version }}" --arg asset "$ASSET" --arg sha "$SHA" '
+            .youtubeMusicVersion == $version and .patchesVersion == $patch and .asset == $asset and .sha256 == $sha
+            and (.selectedPatchCount | type == "number") and .selectedPatchCount > 0
+            and .selectedPatchCount == .appliedPatchCount
+          ' build/published/build-info.json >/dev/null
+          jq -r '.selectedPatchCount' build/published/build-info.json > build/selected-patch-count.txt
+          jq -r '.appliedPatchCount' build/published/build-info.json > build/applied-patch-count.txt
+          printf '%s\n' "$SHA" > build/patched.sha256-value
+          echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Send Discord bot embed
+        if: steps.plan.outputs.needs_notify == 'true'
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DISCORD_CHANNEL_ID: ${{ secrets.DISCORD_CHANNEL_ID }}
+        run: |
+          python scripts/discord_notify_music.py \
+            --token "$DISCORD_BOT_TOKEN" \
+            --channel "$DISCORD_CHANNEL_ID" \
+            --youtube-music-version "${{ steps.resolve.outputs.youtube_music_version }}" \
+            --patch-version "${{ steps.resolve.outputs.patch_version }}" \
+            --original-label "${{ steps.original.outputs.original_label }}" \
+            --download-url "${{ steps.published.outputs.download_url }}" \
+            --sha256 "${{ steps.published.outputs.sha256 }}"
+
+      - name: Record successfully published state
+        if: steps.plan.outputs.needs_notify == 'true'
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          git rebase origin/main
+          python - <<'PY'
+          import json
+          from datetime import datetime, timezone
+          from pathlib import Path
+          resolved = json.loads(Path('build/resolved.json').read_text())
+          original = json.loads(Path('build/original.json').read_text())
+          state = {
+              'youtube_music_version': resolved['youtube_music_version'],
+              'patch_version': resolved['patch_version'],
+              'last_stable_patch_version': resolved['last_stable_patch_version'],
+              'sha256': Path('build/patched.sha256-value').read_text().strip(),
+              'morphe_target_channel': resolved['morphe_target_channel'],
+              'original_channel': original['channel'],
+              'original_label': original['display_label'],
+              'published_at': datetime.now(timezone.utc).isoformat(),
+              'release_tag': resolved['release_tag'],
+          }
+          state['selected_patch_count'] = int(Path('build/selected-patch-count.txt').read_text())
+          state['applied_patch_count'] = int(Path('build/applied-patch-count.txt').read_text())
+          Path('state-youtube-music.json').write_text(json.dumps(state, indent=2) + '\n')
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state-youtube-music.json
+          if git diff --cached --quiet; then
+            echo "State already current."
+          else
+            git commit -m "chore: record published Morphe build"
+            for attempt in 1 2 3; do
+              if git push origin HEAD:main; then exit 0; fi
+              echo "State push raced with another update; retrying ($attempt/3)..."
+              git fetch origin main
+              git rebase origin/main
+            done
+            echo "Failed to publish state after 3 attempts."
+            exit 1
+          fi

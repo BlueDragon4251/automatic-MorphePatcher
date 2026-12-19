@@ -93,3 +93,8 @@ Long builds also fetch/rebase the current `main` branch before committing state 
 APKs are not committed to Git. They are published as GitHub Release assets and Discord receives only the external download URL.
 
 Public distribution of modified proprietary APKs can attract copyright/DMCA complaints. If that becomes a problem, move the release assets to private/object storage while keeping the same Discord-link flow.
+
+
+### YouTube Music (full patch)
+
+Independent workflow [Automatic Morphe YouTube Music Patcher](.github/workflows/patch-youtube-music.yml), checking once per hour at minute 53 UTC. It selects the highest supported YouTube Music target from the stable and latest dev Morphe bundles (stable preferred on a tie); subsequent builds are triggered only by a newer supported target, a newer compatible stable patch release, an explicit manual force, or repair of a confirmed incomplete/missing release. Dev-only increments and Original channel changes do not trigger builds. All applicable patches, including disabled-by-default patches, are selected and the applied count must match before publishing. Standalone universal or arm64-v8a APKs are used. Releases use `youtube-music-<target>-morphe-<patch>`, separate `state-youtube-music.json`, the existing signing key and a dedicated Discord embed. Music releases do not change the default latest release for the repository.
