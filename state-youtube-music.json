@@ -1,1 +1,13 @@
-{}
+{
+  "youtube_music_version": "9.50.51",
+  "patch_version": "2.6.0",
+  "last_stable_patch_version": "2.6.0",
+  "sha256": "45a5565d586c2c7cb2dfeb7f8245fd09fa040e663a14899607a49dc17636dbfd",
+  "morphe_target_channel": "experimental",
+  "original_channel": "stable",
+  "original_label": "latest release (Original)",
+  "published_at": "2026-12-19T09:24:28.613059+00:00",
+  "release_tag": "youtube-music-9.50.51-morphe-2.6.0",
+  "selected_patch_count": 76,
+  "applied_patch_count": 76
+}
