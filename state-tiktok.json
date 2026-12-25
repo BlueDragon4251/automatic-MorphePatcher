@@ -2,9 +2,9 @@
   "tiktok_version": "46.7.3",
   "patch_version": "1.2.2",
   "patch_tag": "v1.2.2",
-  "morphe_extra_patch_version": "2.7.0",
-  "morphe_extra_patch_tag": "v2.7.0",
+  "morphe_extra_patch_version": "2.8.0",
+  "morphe_extra_patch_tag": "v2.8.0",
   "original_channel": "stable",
-  "published_at": "2026-12-22T12:04:59.568339+00:00",
+  "published_at": "2026-12-25T16:52:24.209840+00:00",
   "release_tag": "tiktok-46.7.3-morphe-1.2.2"
 }
