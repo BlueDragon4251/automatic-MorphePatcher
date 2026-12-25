@@ -1,10 +1,10 @@
 {
   "youtube_version": "21.50.524",
-  "patch_version": "2.7.0",
+  "patch_version": "2.8.0",
   "original_channel": "stable",
   "original_label": "release (Original)",
-  "published_at": "2026-12-22T18:05:01.913836+00:00",
-  "release_tag": "youtube-21.50.524-morphe-2.7.0",
-  "selected_patch_count": 150,
-  "applied_patch_count": 150
+  "published_at": "2026-12-25T16:43:02.558441+00:00",
+  "release_tag": "youtube-21.50.524-morphe-2.8.0",
+  "selected_patch_count": 152,
+  "applied_patch_count": 152
 }
