@@ -1,13 +1,13 @@
 {
   "youtube_music_version": "9.51.51",
-  "patch_version": "2.7.0",
-  "last_stable_patch_version": "2.7.0",
-  "sha256": "e632dc2465b22c981da071d1204f49ef425499a29b70d3c3b11acfebb271f566",
+  "patch_version": "2.8.0",
+  "last_stable_patch_version": "2.8.0",
+  "sha256": "19f738cbecf34895f7e31504fcd54e5c8b5dc8b771382d14e0513f4b8d647cd5",
   "morphe_target_channel": "experimental",
   "original_channel": "stable",
   "original_label": "latest release (Original)",
-  "published_at": "2026-12-22T16:17:09.349249+00:00",
-  "release_tag": "youtube-music-9.51.51-morphe-2.7.0",
-  "selected_patch_count": 83,
-  "applied_patch_count": 83
+  "published_at": "2026-12-25T16:55:54.313956+00:00",
+  "release_tag": "youtube-music-9.51.51-morphe-2.8.0",
+  "selected_patch_count": 82,
+  "applied_patch_count": 82
 }
