@@ -17,6 +17,51 @@ RELEASE_SLUG = "tiktok-pte-ltd/tik-tok-including-musical-ly/tiktok"
 USER_AGENT = "automatic-MorphePatcher/1.0"
 
 
+
+# Only use an independently corroborated, exact original APK when APKMirror
+# has not published the requested version. Never accept a moving "latest"
+# download unless its bytes match the version-specific pinned digest.
+APKPURE_FALLBACK = {
+    "48.4.2": (
+        "https://d.apkpure.net/b/APK/com.zhiliaoapp.musically?version=latest",
+        "18eaa8e778651cf22175d6856762ec4fbf901cdd8fdf728368824a8b891e6c83",
+    ),
+}
+TIKTOK_CERT_SHA256 = "9041803e91bcb814b4b4399fb5c85a91640b755e5e8ba76813814bf4cf2ab5ba"
+
+
+def fallback_apk(session, version, out_path):
+    import subprocess
+    url, expected = APKPURE_FALLBACK[version]
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    temp = out_path.with_name(out_path.name + ".partial")
+    digest = hashlib.sha256()
+    total = 0
+    try:
+        r = session.get(url, headers={"User-Agent": USER_AGENT}, stream=True)
+        if r.status_code != 200:
+            raise RuntimeError(f"HTTP {r.status_code} while downloading fallback TikTok APK")
+        with temp.open("wb") as f:
+            for chunk in r.iter_content(1024 * 1024):
+                if chunk:
+                    f.write(chunk)
+                    digest.update(chunk)
+                    total += len(chunk)
+        if digest.hexdigest() != expected:
+            raise RuntimeError("Fallback TikTok APK differs from the exact pinned SHA-256")
+        cert = subprocess.run(
+            ["apksigner", "verify", "--print-certs", str(temp)],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        signers = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)$", cert, re.M)
+        if [s.lower() for s in signers] != [TIKTOK_CERT_SHA256]:
+            raise RuntimeError("Fallback TikTok APK does not have the known original signing certificate")
+        temp.replace(out_path)
+    finally:
+        temp.unlink(missing_ok=True)
+    return {"download_url": url, "variant": "pinned standalone APK", "bytes": total, "sha256": expected}
+
+
 def release_url(version: str) -> str:
     return f"{BASE}/apk/{RELEASE_SLUG}-{version.replace('.', '-')}-release/"
 
@@ -142,17 +187,30 @@ def main():
 
     session = get_session()
     rel_url = release_url(args.version)
-    rel_html = get_html(session, rel_url, BASE + "/")
-    meta = {
-        "source": "APKMirror",
-        "release_url": rel_url,
-        "channel": target_channel(rel_html),
-    }
-
-    if not args.status_only:
-        if not args.out:
-            parser.error("--out is required unless --status-only is used")
-        meta.update(download_apk(session, rel_html, rel_url, Path(args.out)))
+    try:
+        rel_html = get_html(session, rel_url, BASE + "/")
+    except RuntimeError as exc:
+        if not str(exc).startswith("HTTP 404 ") or args.version not in APKPURE_FALLBACK:
+            raise
+        meta = {
+            "source": "APKPure (exact SHA-256 pinned fallback)",
+            "release_url": "https://apkpure.net/tiktok-app/com.zhiliaoapp.musically/download",
+            "channel": "stable",
+        }
+        if not args.status_only:
+            if not args.out:
+                parser.error("--out is required unless --status-only is used")
+            meta.update(fallback_apk(session, args.version, Path(args.out)))
+    else:
+        meta = {
+            "source": "APKMirror",
+            "release_url": rel_url,
+            "channel": target_channel(rel_html),
+        }
+        if not args.status_only:
+            if not args.out:
+                parser.error("--out is required unless --status-only is used")
+            meta.update(download_apk(session, rel_html, rel_url, Path(args.out)))
 
     Path(args.metadata).parent.mkdir(parents=True, exist_ok=True)
     Path(args.metadata).write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
