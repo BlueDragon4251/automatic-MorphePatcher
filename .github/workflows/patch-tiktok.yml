@@ -9,6 +9,7 @@ on:
     paths:
       - ".github/workflows/patch-tiktok.yml"
       - "scripts/resolve_tiktok.py"
+      - "scripts/apkmirror_tiktok.py"
       - "scripts/plan_tiktok.py"
       - "scripts/configure_tiktok_patch_selection.py"
   workflow_dispatch:
