@@ -12,6 +12,7 @@ on:
       - "scripts/apkmirror_tiktok.py"
       - "scripts/plan_tiktok.py"
       - "scripts/configure_tiktok_patch_selection.py"
+      - "scripts/verify_tiktok_full_patch.py"
   workflow_dispatch:
     inputs:
       force:
@@ -133,6 +134,8 @@ jobs:
         run: |
           java -jar build/morphe-desktop.jar options-create --patches build/tiktok-patches.mpp --patches build/morphe-extra-patches.mpp --out build/tiktok-full-patch-options.json --filter-package-name com.zhiliaoapp.musically
           python scripts/configure_tiktok_patch_selection.py build/tiktok-full-patch-options.json
+          # Ensure the generated options contain every published compatible patch.
+          python scripts/verify_tiktok_full_patch.py select build/tiktok-full-patch-options.json build/tiktok-resolved.json
       - name: Full Morphe TikTok patch
         if: steps.plan.outputs.needs_build == 'true'
         env:
@@ -141,7 +144,8 @@ jobs:
         run: |
           set -euo pipefail
           OUT="dist/${{ steps.resolve.outputs.asset_name }}"
-          java -jar build/morphe-desktop.jar patch --patches build/tiktok-patches.mpp --patches build/morphe-extra-patches.mpp --options-file build/tiktok-full-patch-options.json --keystore build/morphe-signing.keystore --keystore-password "$MORPHE_KEYSTORE_PASSWORD" --keystore-entry-alias "$MORPHE_KEY_ALIAS" --keystore-entry-password "$MORPHE_KEYSTORE_PASSWORD" --result-file build/tiktok-patch-result.json --out "$OUT" build/tiktok-original.apk
+          java -jar build/morphe-desktop.jar patch --patches build/tiktok-patches.mpp --patches build/morphe-extra-patches.mpp --options-file build/tiktok-full-patch-options.json --keystore build/morphe-signing.keystore --keystore-password "$MORPHE_KEYSTORE_PASSWORD" --keystore-entry-alias "$MORPHE_KEY_ALIAS" --keystore-entry-password "$MORPHE_KEYSTORE_PASSWORD" --result-file build/tiktok-patch-result.json --out "$OUT" build/tiktok-original.apk 2>&1 | tee build/tiktok-patch.log
+          python scripts/verify_tiktok_full_patch.py applied build/tiktok-full-patch-options.json build/tiktok-patch.log
           test -s "$OUT"
       - name: Repair missing APK signatures with the existing release key
         if: steps.plan.outputs.needs_build == 'true'
@@ -207,9 +211,10 @@ jobs:
           from pathlib import Path
           resolved=json.loads(Path('build/tiktok-resolved.json').read_text()); original=json.loads(Path('build/tiktok-original.json').read_text()); features=resolved['features']
           patch_count=int(os.environ.get('FULL_PATCH_COUNT') or len(features)); tiktok_count=int(os.environ.get('TIKTOK_PATCH_COUNT') or resolved['tiktok_feature_count']); extra_count=int(os.environ.get('MORPHE_EXTRA_COUNT') or len(resolved['morphe_extra_patch_names']))
-          info={'tiktokVersion':resolved['tiktok_version'],'patchesVersion':resolved['patch_version'],'patchRelease':resolved['patch_tag'],'patchReleaseChannel':'stable','morpheExtraPatchesVersion':resolved['morphe_extra_patch_version'],'morpheExtraPatchesRelease':resolved['morphe_extra_patch_tag'],'morpheExtraPatchNames':resolved['morphe_extra_patch_names'],'originalChannel':original['channel'],'fullPatchCount':patch_count,'tiktokPatchCount':tiktok_count,'morpheExtraPatchCount':extra_count,'features':features,'asset':os.environ['APK_ASSET'],'sha256':os.environ['APK_SHA']}
+          applied_count=int(Path('build/tiktok-applied-patch-count.txt').read_text()); assert patch_count == applied_count == len(features), 'Incomplete patch set'
+          info={'selectedPatchCount':patch_count,'appliedPatchCount':applied_count,'tiktokVersion':resolved['tiktok_version'],'patchesVersion':resolved['patch_version'],'patchRelease':resolved['patch_tag'],'patchReleaseChannel':'stable','morpheExtraPatchesVersion':resolved['morphe_extra_patch_version'],'morpheExtraPatchesRelease':resolved['morphe_extra_patch_tag'],'morpheExtraPatchNames':resolved['morphe_extra_patch_names'],'originalChannel':original['channel'],'fullPatchCount':patch_count,'tiktokPatchCount':tiktok_count,'morpheExtraPatchCount':extra_count,'features':features,'asset':os.environ['APK_ASSET'],'sha256':os.environ['APK_SHA']}
           Path('build/tiktok-build-info.json').write_text(json.dumps(info,indent=2,ensure_ascii=False)+'\n')
-          extra_names=', '.join(resolved['morphe_extra_patch_names']); lines=[f"**TikTok Version:** {resolved['tiktok_version']} (supported target)",'',f"**TikTok Patches Version:** {resolved['patch_version']} (latest stable)",'',f"**Official Morphe Extras:** {resolved['morphe_extra_patch_version']} (latest stable) — {extra_names}",'',f"**Selected Patch Set:** {patch_count} Patches aktiviert ({tiktok_count} TikTok + {extra_count} Morphe Extras)",'','## Features','']
+          extra_names=', '.join(resolved['morphe_extra_patch_names']); lines=[f"**TikTok Version:** {resolved['tiktok_version']} (supported target)",'',f"**TikTok Patches Version:** {resolved['patch_version']} (latest stable)",'',f"**Official Morphe Extras:** {resolved['morphe_extra_patch_version']} (latest stable) — {extra_names}",'',f"**Full Patch:** {applied_count}/{patch_count} Patches erfolgreich angewendet ({tiktok_count} TikTok + {extra_count} Morphe Extras)",'','## Features','']
           for f in features:
             line=f"- **{f['name']}**"; line += f" — {f['description']}" if f.get('description') else ''; line += f" (configured: `{f['configured_value']}`)" if f.get('configured_value') else ''; lines.append(line)
           lines += ['',f"SHA-256: `{os.environ['APK_SHA']}`",'']; Path('build/tiktok-release-notes.md').write_text('\n'.join(lines))
@@ -229,6 +234,15 @@ jobs:
         run: |
           TAG="${{ steps.resolve.outputs.release_tag }}"; ASSET="${{ steps.resolve.outputs.asset_name }}"; URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${ASSET}"; echo "download_url=$URL" >> "$GITHUB_OUTPUT"
           if [ -f "dist/$ASSET" ]; then SHA="$(sha256sum "dist/$ASSET" | awk '{print $1}')"; else rm -rf build/tiktok-release-asset; mkdir -p build/tiktok-release-asset; gh release download "$TAG" --pattern "$ASSET" --dir build/tiktok-release-asset; SHA="$(sha256sum "build/tiktok-release-asset/$ASSET" | awk '{print $1}')"; fi
+          mkdir -p build/tiktok-published
+          gh release download "$TAG" --pattern tiktok-build-info.json --dir build/tiktok-published --clobber
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > build/tiktok-published/release.json
+          DIGEST="$(jq -er --arg asset "$ASSET" '.assets[] | select(.name == $asset and .state == "uploaded" and .size > 0) | .digest // ""' build/tiktok-published/release.json)"
+          if [ -n "$DIGEST" ]; then test "$DIGEST" = "sha256:$SHA"; else
+            gh release download "$TAG" --pattern "$ASSET" --dir build/tiktok-published --clobber
+            test "$(sha256sum "build/tiktok-published/$ASSET" | awk '{print $1}')" = "$SHA"
+          fi
+          jq -e --arg version "${{ steps.resolve.outputs.tiktok_version }}" --arg patch "${{ steps.resolve.outputs.patch_version }}" --arg extras "${{ steps.resolve.outputs.morphe_extra_patch_version }}" --arg asset "$ASSET" --arg sha "$SHA" --argjson count "${{ steps.resolve.outputs.feature_count }}" '.tiktokVersion == $version and .patchesVersion == $patch and .morpheExtraPatchesVersion == $extras and .asset == $asset and .sha256 == $sha and .selectedPatchCount == $count and .appliedPatchCount == $count' build/tiktok-published/tiktok-build-info.json >/dev/null
           echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
       - name: Send TikTok Discord bot embed
         if: steps.plan.outputs.needs_notify == 'true'
@@ -248,6 +262,8 @@ jobs:
           from pathlib import Path
           r=json.loads(Path('build/tiktok-resolved.json').read_text()); o=json.loads(Path('build/tiktok-original.json').read_text())
           s={'tiktok_version':r['tiktok_version'],'patch_version':r['patch_version'],'patch_tag':r['patch_tag'],'morphe_extra_patch_version':r['morphe_extra_patch_version'],'morphe_extra_patch_tag':r['morphe_extra_patch_tag'],'original_channel':o['channel'],'published_at':datetime.now(timezone.utc).isoformat(),'release_tag':r['release_tag']}
+          published=json.loads(Path('build/tiktok-published/tiktok-build-info.json').read_text())
+          s.update(sha256=published['sha256'], selected_patch_count=published['selectedPatchCount'], applied_patch_count=published['appliedPatchCount'])
           Path('state-tiktok.json').write_text(json.dumps(s,indent=2)+'\n')
           PY
           git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"; git add state-tiktok.json
